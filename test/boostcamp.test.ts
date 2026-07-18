@@ -120,17 +120,137 @@ describe('boostcamp.api', () => {
 		expect(headers.Authorization).toBe('FirebaseIdToken:abc123');
 		expect(request).not.toHaveBeenCalled();
 	});
+	it('lists programs with Boostcamp pagination', async () => {
+		const request = vi.fn().mockResolvedValue(mockResponse(200, { data: { rows: [] } }));
+		const client = await createBoostcampClient(
+			{ authMode: 'token', token: 'abc123' },
+			request as never,
+		);
+
+		await client.listPrograms(2, 25);
+
+		expect(request).toHaveBeenCalledWith(
+			'https://newapi.boostcamp.app/api/www/programs/user_programs/list',
+			expect.objectContaining({
+				method: 'POST',
+				body: JSON.stringify({ pagination: { current: 2, pageSize: 25 } }),
+			}),
+		);
+	});
+
+	it('creates programs as private drafts', async () => {
+		const request = vi.fn().mockResolvedValue(mockResponse(200, { data: { id: 'program-1' } }));
+		const client = await createBoostcampClient(
+			{ authMode: 'token', token: 'abc123' },
+			request as never,
+		);
+
+		await client.createProgram({
+			title: 'API Test',
+			weeks: [],
+			variations: [],
+		});
+
+		const body = JSON.parse((request.mock.calls[0][1] as RequestInit).body as string);
+		expect(body).toMatchObject({
+			title: 'API Test',
+			status: 'draft',
+			publish_status: [],
+			source: 'user created',
+		});
+		expect(body.slug).toMatch(/^[A-Za-z0-9]{6}-api-test$/u);
+	});
+
+	it('rejects attempts to publish programs', async () => {
+		const request = vi.fn();
+		const client = await createBoostcampClient(
+			{ authMode: 'token', token: 'abc123' },
+			request as never,
+		);
+
+		await expect(
+			client.createProgram({
+				title: 'Public Program',
+				status: 'published',
+				weeks: [],
+				variations: [],
+			}),
+		).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+		expect(request).not.toHaveBeenCalled();
+	});
+
+	it('merges updates into the current program', async () => {
+		const request = vi
+			.fn()
+			.mockResolvedValueOnce(mockResponse(200, { data: { id: 'program-1', title: 'Before' } }))
+			.mockResolvedValueOnce(mockResponse(200, { data: { id: 'program-1', title: 'After' } }));
+		const client = await createBoostcampClient(
+			{ authMode: 'token', token: 'abc123' },
+			request as never,
+		);
+
+		await client.updateProgram('program-1', { title: 'After' });
+
+		expect(request).toHaveBeenNthCalledWith(
+			1,
+			'https://newapi.boostcamp.app/api/www/programs/user_program/share_detail',
+			expect.objectContaining({ body: JSON.stringify({ program_id: 'program-1' }) }),
+		);
+		const body = JSON.parse((request.mock.calls[1][1] as RequestInit).body as string);
+		expect(body).toEqual({ id: 'program-1', title: 'After' });
+	});
+
+	it('deletes programs by updating their status', async () => {
+		const request = vi
+			.fn()
+			.mockResolvedValueOnce(mockResponse(200, { data: { id: 'program-1', title: 'Test' } }))
+			.mockResolvedValueOnce(mockResponse(200, { data: { id: 'program-1' } }));
+		const client = await createBoostcampClient(
+			{ authMode: 'token', token: 'abc123' },
+			request as never,
+		);
+
+		await client.deleteProgram('program-1');
+
+		const body = JSON.parse((request.mock.calls[1][1] as RequestInit).body as string);
+		expect(body).toMatchObject({ id: 'program-1', title: 'Test', status: 'deleted' });
+	});
+
+	it('creates custom exercises with web muscle metadata', async () => {
+		const request = vi.fn().mockResolvedValue(mockResponse(200, { data: { id: 'exercise-1' } }));
+		const client = await createBoostcampClient(
+			{ authMode: 'token', token: 'abc123' },
+			request as never,
+		);
+
+		await client.createCustomExercise({
+			name: 'API Test Exercise',
+			target_type: 'reps',
+			type: 'Other',
+			muscles: ['Chest'],
+		});
+
+		const body = JSON.parse((request.mock.calls[0][1] as RequestInit).body as string);
+		expect(body).toMatchObject({
+			name: 'API Test Exercise',
+			create_from: 'web',
+			muscles_list: [{ muscle: 'Chest', percent: 100 }],
+		});
+	});
 });
 
 describe('boostcamp.normalize', () => {
 	it('returns BOOSTCAMP_NO_WORKOUTS_FOUND for empty history', () => {
-		const result = normalizeTrainingHistory({}, {
-			startDate: '2026-06-01',
-			endDate: '2026-06-30',
-			timezone: 'Asia/Tokyo',
-			weightUnit: 'kg',
-			normalize: true,
-		});
+		const result = normalizeTrainingHistory(
+			{},
+			{
+				startDate: '2026-06-01',
+				endDate: '2026-06-30',
+				timezone: 'Asia/Tokyo',
+				weightUnit: 'kg',
+				normalize: true,
+			},
+		);
 
 		expect(result.sessions).toEqual([]);
 		expect(result.warnings.map((warning) => warning.code)).toContain('BOOSTCAMP_NO_WORKOUTS_FOUND');

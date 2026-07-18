@@ -15,6 +15,26 @@ export interface BoostcampIssue {
 	details?: Record<string, unknown>;
 }
 
+export type BoostcampProgramPayload = Record<string, unknown> & {
+	id?: string;
+	title?: string;
+	description?: string;
+	status?: string;
+	publish_status?: string[];
+	source?: string;
+	weeks?: unknown[];
+	weekdays?: unknown[];
+	variations?: unknown[];
+};
+
+export interface BoostcampCustomExerciseInput {
+	name: string;
+	target_type: 'reps' | 'time';
+	type: string;
+	muscles: string[];
+	video?: string;
+}
+
 export interface BoostcampWorkoutSet {
 	setIndex: number;
 	setType: 'warmup' | 'working' | 'drop' | 'failure' | 'amrap' | 'unknown';

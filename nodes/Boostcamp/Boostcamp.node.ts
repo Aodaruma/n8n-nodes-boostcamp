@@ -6,18 +6,69 @@ import type {
 	INodeTypeDescription,
 } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
-import {
-	coerceCredentials,
-	createBoostcampClient,
-	toBoostcampIssue,
-} from './boostcamp.api';
+import { coerceCredentials, createBoostcampClient, toBoostcampIssue } from './boostcamp.api';
 import {
 	buildWorkoutsResult,
 	getTimezoneOffsetMinutes,
 	normalizeTrainingHistory,
 	validateDateRange,
 } from './boostcamp.normalize';
-import type { BoostcampWorkoutsResult } from './boostcamp.types';
+import type {
+	BoostcampCustomExerciseInput,
+	BoostcampProgramPayload,
+	BoostcampWorkoutsResult,
+} from './boostcamp.types';
+
+type BoostcampOperation =
+	| 'createCustomExercise'
+	| 'createProgram'
+	| 'deleteProgram'
+	| 'getCustomExerciseCount'
+	| 'getExercises'
+	| 'getProgram'
+	| 'getPrograms'
+	| 'getWorkoutSummary'
+	| 'getWorkouts'
+	| 'testAuth'
+	| 'updateCustomExercise'
+	| 'updateProgram';
+
+const DEFAULT_PROGRAM_JSON = JSON.stringify(
+	{
+		title: 'My Boostcamp Program',
+		description: '',
+		difficulties: [],
+		equipments: [],
+		goals: [],
+		thumbnail: '',
+		time_per_workout: 0,
+		status: 'draft',
+		publish_status: [],
+		source: 'user created',
+		weeks: [{ days: [{}] }],
+		weekdays: [],
+		days_per_week: 1,
+		variations: [
+			{
+				name: 'default',
+				description: '',
+				weeks: [{ days: [{}] }],
+				weekdays: [],
+				workouts: [
+					{
+						week: 0,
+						day: 0,
+						name: 'Day 1',
+						description: '',
+						exercises: [],
+					},
+				],
+			},
+		],
+	},
+	null,
+	2,
+);
 
 export class Boostcamp implements INodeType {
 	description: INodeTypeDescription = {
@@ -27,7 +78,7 @@ export class Boostcamp implements INodeType {
 		group: ['input'],
 		version: 1,
 		subtitle: '={{$parameter["operation"]}}',
-		description: 'Access workout history from the unofficial Boostcamp API',
+		description: 'Access workouts, programs, and exercises from the unofficial Boostcamp API',
 		defaults: {
 			name: 'Boostcamp',
 		},
@@ -48,6 +99,34 @@ export class Boostcamp implements INodeType {
 				noDataExpression: true,
 				options: [
 					{
+						name: 'Create Custom Exercise',
+						value: 'createCustomExercise',
+					},
+					{
+						name: 'Create Program',
+						value: 'createProgram',
+					},
+					{
+						name: 'Delete Program',
+						value: 'deleteProgram',
+					},
+					{
+						name: 'Get Custom Exercise Count',
+						value: 'getCustomExerciseCount',
+					},
+					{
+						name: 'Get Exercises',
+						value: 'getExercises',
+					},
+					{
+						name: 'Get Program',
+						value: 'getProgram',
+					},
+					{
+						name: 'Get Programs',
+						value: 'getPrograms',
+					},
+					{
 						name: 'Get Workout Summary',
 						value: 'getWorkoutSummary',
 					},
@@ -59,8 +138,172 @@ export class Boostcamp implements INodeType {
 						name: 'Test Auth',
 						value: 'testAuth',
 					},
+					{
+						name: 'Update Custom Exercise',
+						value: 'updateCustomExercise',
+					},
+					{
+						name: 'Update Program',
+						value: 'updateProgram',
+					},
 				],
 				default: 'testAuth',
+			},
+			{
+				displayName: 'Current Page',
+				name: 'currentPage',
+				type: 'number',
+				typeOptions: { minValue: 1 },
+				default: 1,
+				displayOptions: { show: { operation: ['getPrograms'] } },
+			},
+			{
+				displayName: 'Page Size',
+				name: 'pageSize',
+				type: 'number',
+				typeOptions: { minValue: 1, maxValue: 500 },
+				default: 200,
+				displayOptions: { show: { operation: ['getPrograms'] } },
+			},
+			{
+				displayName: 'Program ID',
+				name: 'programId',
+				type: 'string',
+				default: '',
+				required: true,
+				displayOptions: {
+					show: { operation: ['getProgram', 'updateProgram', 'deleteProgram'] },
+				},
+			},
+			{
+				displayName: 'Program JSON',
+				name: 'programJson',
+				type: 'json',
+				default: DEFAULT_PROGRAM_JSON,
+				description: 'Program payload. Creation is always forced to draft and cannot publish.',
+				displayOptions: { show: { operation: ['createProgram'] } },
+			},
+			{
+				displayName: 'Program Patch',
+				name: 'programPatch',
+				type: 'json',
+				default: '{}',
+				description: 'Fields to merge into the current program. Publishing is rejected.',
+				displayOptions: { show: { operation: ['updateProgram'] } },
+			},
+			{
+				displayName: 'Confirm Delete',
+				name: 'confirmDelete',
+				type: 'boolean',
+				default: false,
+				description: 'Whether to mark the selected program as deleted',
+				displayOptions: { show: { operation: ['deleteProgram'] } },
+			},
+			{
+				displayName: 'Exercise Scope',
+				name: 'exerciseScope',
+				type: 'options',
+				options: [
+					{ name: 'All', value: 'all' },
+					{ name: 'Custom', value: 'custom' },
+					{ name: 'Master', value: 'master' },
+				],
+				default: 'all',
+				displayOptions: { show: { operation: ['getExercises'] } },
+			},
+			{
+				displayName: 'Exercise ID',
+				name: 'exerciseId',
+				type: 'string',
+				default: '',
+				required: true,
+				displayOptions: { show: { operation: ['updateCustomExercise'] } },
+			},
+			{
+				displayName: 'Exercise Name',
+				name: 'exerciseName',
+				type: 'string',
+				default: '',
+				required: true,
+				displayOptions: {
+					show: { operation: ['createCustomExercise', 'updateCustomExercise'] },
+				},
+			},
+			{
+				displayName: 'Target Type',
+				name: 'targetType',
+				type: 'options',
+				options: [
+					{ name: 'Reps', value: 'reps' },
+					{ name: 'Time', value: 'time' },
+				],
+				default: 'reps',
+				displayOptions: {
+					show: { operation: ['createCustomExercise', 'updateCustomExercise'] },
+				},
+			},
+			{
+				displayName: 'Equipment',
+				name: 'equipment',
+				type: 'options',
+				options: [
+					{ name: 'Barbell', value: 'Barbell' },
+					{ name: 'Bodyweight', value: 'Bodyweight' },
+					{ name: 'Cable', value: 'Cable' },
+					{ name: 'Cardio', value: 'Cardio' },
+					{ name: 'Dumbbell', value: 'Dumbbell' },
+					{ name: 'Kettlebell', value: 'Kettlebell' },
+					{ name: 'Machine', value: 'Machine' },
+					{ name: 'Other', value: 'Other' },
+					{ name: 'Safety Bar', value: 'Safety Bar' },
+					{ name: 'Smith Machine', value: 'Smith Machine' },
+				],
+				default: 'Other',
+				displayOptions: {
+					show: { operation: ['createCustomExercise', 'updateCustomExercise'] },
+				},
+			},
+			{
+				displayName: 'Muscles',
+				name: 'muscles',
+				type: 'multiOptions',
+				options: [
+					{ name: 'Abductors', value: 'Abductors' },
+					{ name: 'Abs', value: 'Abs' },
+					{ name: 'Adductors', value: 'Adductors' },
+					{ name: 'Biceps', value: 'Biceps' },
+					{ name: 'Calves', value: 'Calves' },
+					{ name: 'Chest', value: 'Chest' },
+					{ name: 'Forearms', value: 'Forearms' },
+					{ name: 'Front Delts', value: 'Front Delts' },
+					{ name: 'Full-Body', value: 'Full-Body' },
+					{ name: 'Glutes', value: 'Glutes' },
+					{ name: 'Hamstrings', value: 'Hamstrings' },
+					{ name: 'Lats', value: 'Lats' },
+					{ name: 'Lower Back', value: 'Lower Back' },
+					{ name: 'Middle Delts', value: 'Middle Delts' },
+					{ name: 'Neck', value: 'Neck' },
+					{ name: 'Olympic', value: 'Olympic' },
+					{ name: 'Other', value: 'Other' },
+					{ name: 'Quadriceps', value: 'Quadriceps' },
+					{ name: 'Rear Delts', value: 'Rear Delts' },
+					{ name: 'Triceps', value: 'Triceps' },
+					{ name: 'Upper Back', value: 'Upper Back' },
+				],
+				default: [],
+				required: true,
+				displayOptions: {
+					show: { operation: ['createCustomExercise', 'updateCustomExercise'] },
+				},
+			},
+			{
+				displayName: 'YouTube Video URL',
+				name: 'videoUrl',
+				type: 'string',
+				default: '',
+				displayOptions: {
+					show: { operation: ['createCustomExercise', 'updateCustomExercise'] },
+				},
 			},
 			{
 				displayName: 'Start Date',
@@ -134,15 +377,12 @@ export class Boostcamp implements INodeType {
 					(await this.getCredentials('boostcampApi')) as IDataObject,
 				);
 				const client = await createBoostcampClient(credentials);
-				const operation = this.getNodeParameter('operation', itemIndex) as
-					| 'testAuth'
-					| 'getWorkouts'
-					| 'getWorkoutSummary';
+				const operation = this.getNodeParameter('operation', itemIndex) as BoostcampOperation;
 
-				let result: BoostcampWorkoutsResult;
+				let result: IDataObject;
 				if (operation === 'testAuth') {
-					result = await executeTestAuth(client);
-				} else {
+					result = (await executeTestAuth(client)) as unknown as IDataObject;
+				} else if (operation === 'getWorkouts' || operation === 'getWorkoutSummary') {
 					const startDate = this.getNodeParameter('startDate', itemIndex) as string;
 					const endDate = this.getNodeParameter('endDate', itemIndex) as string;
 					const timezone = this.getNodeParameter('timezone', itemIndex) as string;
@@ -167,23 +407,92 @@ export class Boostcamp implements INodeType {
 						normalize,
 					});
 
-					result = buildWorkoutsResult({
+					const workoutsResult: BoostcampWorkoutsResult = buildWorkoutsResult({
 						startDate,
 						endDate,
 						timezone,
-						sessions:
-							operation === 'getWorkoutSummary' ? [] : normalized.sessions,
+						sessions: operation === 'getWorkoutSummary' ? [] : normalized.sessions,
 						summary: normalized.summary,
 						warnings: normalized.warnings,
 						raw: includeRaw ? normalized.filteredRaw : null,
 					});
-					result.account = {
+					workoutsResult.account = {
 						id: asString((profile as IDataObject)?.id),
 						name: asString((profile as IDataObject)?.name),
 						displayName: asString((profile as IDataObject)?.displayName),
 						email: asString((profile as IDataObject)?.email),
 						weightUnit,
 					};
+					result = workoutsResult as unknown as IDataObject;
+				} else if (operation === 'getPrograms') {
+					const currentPage = this.getNodeParameter('currentPage', itemIndex) as number;
+					const pageSize = this.getNodeParameter('pageSize', itemIndex) as number;
+					result = apiResult(operation, await client.listPrograms(currentPage, pageSize));
+				} else if (operation === 'getProgram') {
+					const programId = this.getNodeParameter('programId', itemIndex) as string;
+					result = apiResult(operation, await client.getProgram(programId));
+				} else if (operation === 'createProgram') {
+					const program = parseObjectParameter(
+						this.getNodeParameter('programJson', itemIndex),
+						'Program JSON',
+						this,
+						itemIndex,
+					) as BoostcampProgramPayload;
+					result = apiResult(operation, await client.createProgram(program));
+				} else if (operation === 'updateProgram') {
+					const programId = this.getNodeParameter('programId', itemIndex) as string;
+					const patch = parseObjectParameter(
+						this.getNodeParameter('programPatch', itemIndex),
+						'Program Patch',
+						this,
+						itemIndex,
+					) as BoostcampProgramPayload;
+					result = apiResult(operation, await client.updateProgram(programId, patch));
+				} else if (operation === 'deleteProgram') {
+					if (!(this.getNodeParameter('confirmDelete', itemIndex) as boolean)) {
+						throw new NodeOperationError(
+							this.getNode(),
+							'Confirm Delete must be enabled before deleting a program.',
+							{ itemIndex },
+						);
+					}
+					const programId = this.getNodeParameter('programId', itemIndex) as string;
+					result = apiResult(operation, await client.deleteProgram(programId));
+				} else if (operation === 'getExercises') {
+					const scope = this.getNodeParameter('exerciseScope', itemIndex) as
+						| 'all'
+						| 'custom'
+						| 'master';
+					if (scope === 'master') {
+						result = apiResult(operation, await client.listMasterExercises());
+					} else if (scope === 'custom') {
+						result = apiResult(operation, await client.listCustomExercises());
+					} else {
+						const [master, custom, customCount] = await Promise.all([
+							client.listMasterExercises(),
+							client.listCustomExercises(),
+							client.getCustomExerciseCount(),
+						]);
+						result = {
+							source: 'boostcamp',
+							operation,
+							data: {
+								master: unwrapData(master),
+								custom: unwrapData(custom),
+								customCount: unwrapData(customCount),
+							} as never,
+						};
+					}
+				} else if (operation === 'getCustomExerciseCount') {
+					result = apiResult(operation, await client.getCustomExerciseCount());
+				} else {
+					const exercise = getCustomExerciseInput(this, itemIndex);
+					if (operation === 'createCustomExercise') {
+						result = apiResult(operation, await client.createCustomExercise(exercise));
+					} else {
+						const exerciseId = this.getNodeParameter('exerciseId', itemIndex) as string;
+						result = apiResult(operation, await client.updateCustomExercise(exerciseId, exercise));
+					}
 				}
 
 				returnData.push({
@@ -251,6 +560,54 @@ function unwrapData(value: unknown) {
 	return value;
 }
 
+function apiResult(operation: BoostcampOperation, response: unknown): IDataObject {
+	return {
+		source: 'boostcamp',
+		operation,
+		data: unwrapData(response) as never,
+	};
+}
+
+function parseObjectParameter(
+	value: unknown,
+	label: string,
+	context: IExecuteFunctions,
+	itemIndex: number,
+): Record<string, unknown> {
+	let parsed = value;
+	if (typeof value === 'string') {
+		try {
+			parsed = JSON.parse(value) as unknown;
+		} catch (error) {
+			throw new NodeOperationError(
+				context.getNode(),
+				`${label} must be valid JSON: ${error instanceof Error ? error.message : 'Parse failed'}`,
+				{ itemIndex },
+			);
+		}
+	}
+
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw new NodeOperationError(context.getNode(), `${label} must contain a JSON object.`, {
+			itemIndex,
+		});
+	}
+
+	return parsed as Record<string, unknown>;
+}
+
+function getCustomExerciseInput(
+	context: IExecuteFunctions,
+	itemIndex: number,
+): BoostcampCustomExerciseInput {
+	return {
+		name: context.getNodeParameter('exerciseName', itemIndex) as string,
+		target_type: context.getNodeParameter('targetType', itemIndex) as 'reps' | 'time',
+		type: context.getNodeParameter('equipment', itemIndex) as string,
+		muscles: context.getNodeParameter('muscles', itemIndex) as string[],
+		video: context.getNodeParameter('videoUrl', itemIndex) as string,
+	};
+}
 function extractWeightUnit(profile: unknown) {
 	if (!profile || typeof profile !== 'object') {
 		return undefined;
